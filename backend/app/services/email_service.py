@@ -1,7 +1,9 @@
+
 import html
 import logging
 import smtplib
 import ssl
+import socket
 from email.message import EmailMessage
 
 from fastapi import HTTPException, status
@@ -10,7 +12,7 @@ from app.core.config import get_settings
 
 logger = logging.getLogger("cybersentinel.email")
 
-# Localized OTP email copy (never includes sensitive logs)
+# Localized OTP email copy
 _OTP_COPY: dict[str, dict[str, dict[str, str]]] = {
     "en": {
         "registration": {
@@ -43,7 +45,7 @@ _OTP_COPY: dict[str, dict[str, dict[str, str]]] = {
         "google_otp": {
             "subject": "CyberSentinel — दूसरा सत्यापन कोड",
             "heading": "Google साइन-इन पूरा करें",
-            "intro": "Google ने आपकी पहचान सत्यापित कर ली है। साइन इन पूरा करने के लिए यह अलग CyberSentinel कोड दर्ज करें:",
+            "intro": "Google ने आपकी पहचान सत्यापित कर ली है। साइन-इन पूरा करने के लिए यह अलग CyberSentinel कोड दर्ज करें:",
         },
         "password_reset": {
             "subject": "CyberSentinel — पासवर्ड रीसेट कोड",
@@ -53,7 +55,7 @@ _OTP_COPY: dict[str, dict[str, dict[str, str]]] = {
         "common": {
             "expiry": "यह कोड 5 मिनट में समाप्त हो जाएगा और केवल एक बार उपयोग किया जा सकता है।",
             "warning": "यदि आपने यह कोड नहीं माँगा है, तो इस ईमेल को अनदेखा करें। अपना OTP किसी के साथ साझा न करें।",
-            "footer": "CyberSentinel — एआई-संचालित साइबर सुरक्षा मंच",
+            "footer": "CyberSentinel — AI-संचालित साइबर सुरक्षा मंच",
         },
     },
     "mr": {
@@ -74,20 +76,26 @@ _OTP_COPY: dict[str, dict[str, dict[str, str]]] = {
         },
         "common": {
             "expiry": "हा कोड 5 मिनिटांत कालबाह्य होईल आणि फक्त एकदाच वापरता येईल.",
-            "warning": "जर तुम्ही हा कोड मागितला नसेल, तर या ईमेलकडे दुर्लक्ष करा. तुमचा OTP कोणाशीही शेअर करू नका.",
-            "footer": "CyberSentinel — एआय-आधारित सायबर सुरक्षा प्लॅटफॉर्म",
+            "warning": "जर तुम्ही हा कोड मागितला नसेल, तर हा ईमेल दुर्लक्षित करा. तुमचा OTP कोणाशीही शेअर करू नका.",
+            "footer": "CyberSentinel — AI-आधारित सायबर सुरक्षा प्लॅटफॉर्म",
         },
     },
 }
 
 
-def render_otp_email(otp: str, purpose: str, language: str = "en") -> tuple[str, str, str]:
-    """Return (subject, plain_text, html_body) for a CyberSentinel OTP email."""
+def render_otp_email(
+    otp: str,
+    purpose: str,
+    language: str = "en",
+) -> tuple[str, str, str]:
+    """Return subject, plain text and HTML body for OTP email."""
+
     lang_pack = _OTP_COPY.get(language, _OTP_COPY["en"])
     copy = lang_pack.get(purpose, lang_pack["registration"])
     common = lang_pack["common"]
 
     safe_otp = html.escape(otp)
+
     plain_text = (
         f"{copy['heading']}\n\n"
         f"{copy['intro']}\n\n"
@@ -136,45 +144,107 @@ def render_otp_email(otp: str, purpose: str, language: str = "en") -> tuple[str,
     return copy["subject"], plain_text, html_body
 
 
-def send_otp_email(to_email: str, otp: str, purpose: str, language: str = "en") -> None:
-    """Send a CyberSentinel OTP email over Gmail SMTP STARTTLS.
+def send_otp_email(
+    to_email: str,
+    otp: str,
+    purpose: str,
+    language: str = "en",
+) -> None:
+    """Send OTP through Gmail SMTP STARTTLS."""
 
-    Never logs OTP values, SMTP usernames, or passwords.
-    """
     settings = get_settings()
+
     if not settings.smtp_username or not settings.smtp_password:
-        logger.error("SMTP credentials are not configured in backend/.env.")
+        logger.error("SMTP credentials are not configured.")
+
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Email verification service is not configured. Check SMTP settings in backend/.env.",
+            detail="Email verification service is not configured.",
         )
 
-    subject, plain_text, html_body = render_otp_email(otp, purpose, language)
+    subject, plain_text, html_body = render_otp_email(
+        otp,
+        purpose,
+        language,
+    )
 
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = f"CyberSentinel Security <{settings.smtp_username}>"
     msg["To"] = to_email
+
     msg.set_content(plain_text)
     msg.add_alternative(html_body, subtype="html")
 
     context = ssl.create_default_context()
+
     try:
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+        logger.info(
+            "Connecting to SMTP server (host=%s, port=%s).",
+            settings.smtp_host,
+            settings.smtp_port,
+        )
+
+        with smtplib.SMTP(
+            settings.smtp_host,
+            settings.smtp_port,
+            timeout=20,
+        ) as server:
+
             server.ehlo()
+
+            logger.info("Starting SMTP TLS connection.")
+
             server.starttls(context=context)
             server.ehlo()
-            server.login(settings.smtp_username, settings.smtp_password)
+
+            logger.info("SMTP TLS established. Authenticating.")
+
+            server.login(
+                settings.smtp_username,
+                settings.smtp_password,
+            )
+
+            logger.info("SMTP authentication successful. Sending OTP email.")
+
             server.send_message(msg)
-        logger.info("OTP email dispatched successfully (purpose=%s).", purpose)
+
+        logger.info(
+            "OTP email dispatched successfully (purpose=%s).",
+            purpose,
+        )
+
     except smtplib.SMTPAuthenticationError:
-        logger.error("SMTP authentication failed. Verify Gmail App Password.")
+        logger.exception("SMTP authentication failed.")
+
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Could not authenticate with the email server. Verify SMTP App Password.",
         )
+
+    except ssl.SSLError:
+        logger.exception("SMTP TLS/SSL connection failed.")
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Secure email connection failed. Please try again later.",
+        )
+
+    except socket.gaierror:
+        logger.exception("SMTP DNS resolution failed.")
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Email server could not be reached. Please try again later.",
+        )
+
     except (smtplib.SMTPException, OSError) as exc:
-        logger.error("Failed to send OTP email: %s", type(exc).__name__)
+        logger.exception(
+            "SMTP delivery failed (%s): %s",
+            type(exc).__name__,
+            str(exc),
+        )
+
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Could not send the verification email right now. Please try again shortly.",
