@@ -104,7 +104,7 @@ def set_auth_cookies(response: Response, session_token: str, csrf_token: str) ->
         max_age=max_age,
         httponly=True,
         secure=secure,
-        samesite="lax",
+        samesite="none",
         path="/",
     )
     response.set_cookie(
@@ -113,7 +113,7 @@ def set_auth_cookies(response: Response, session_token: str, csrf_token: str) ->
         max_age=max_age,
         httponly=False,  # Readable by frontend JS to echo in X-CSRF-Token
         secure=secure,
-        samesite="lax",
+        samesite="none",
         path="/",
     )
 
@@ -125,13 +125,13 @@ def clear_auth_cookies(response: Response) -> None:
         key=SESSION_COOKIE_NAME,
         httponly=True,
         secure=secure,
-        samesite="lax",
+        samesite="none",
         path="/",
     )
     response.delete_cookie(
         key=CSRF_COOKIE_NAME,
         httponly=False,
         secure=secure,
-        samesite="lax",
+        samesite="none",
         path="/",
     )
