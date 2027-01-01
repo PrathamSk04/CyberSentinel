@@ -1,3 +1,4 @@
+
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response, status
@@ -70,9 +71,11 @@ def login(
     user = auth_service.login_with_password(db, payload)
     session_token, csrf_token = auth_service.create_session(db, str(user["_id"]))
     set_auth_cookies(response, session_token, csrf_token)
+
     return AuthSuccessResponse(
         message="Signed in successfully.",
         user=auth_service.serialize_user(user),
+        csrf_token=csrf_token,
     )
 
 
@@ -100,9 +103,11 @@ def verify_google_otp(
     user = auth_service.complete_google_otp(db, payload)
     session_token, csrf_token = auth_service.create_session(db, str(user["_id"]))
     set_auth_cookies(response, session_token, csrf_token)
+
     return AuthSuccessResponse(
         message="Verification complete. Signed in successfully.",
         user=auth_service.serialize_user(user),
+        csrf_token=csrf_token,
     )
 
 

@@ -243,3 +243,4 @@ class UserPublic(BaseModel):
 class AuthSuccessResponse(BaseModel):
     message: str
     user: UserPublic
+    csrf_token: str

@@ -1,3 +1,4 @@
+
 export type LanguageCode = "en" | "hi" | "mr";
 
 export interface UserPublic {
@@ -34,6 +35,7 @@ export interface GoogleAuthChallengeResponse {
 export interface AuthSuccessResponse {
   message: string;
   user: UserPublic;
+  csrf_token: string;
 }
 
 export interface VerifyResetOtpResponse {
