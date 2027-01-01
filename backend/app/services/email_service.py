@@ -1,16 +1,15 @@
 
 import html
+import json
 import logging
-import smtplib
-import ssl
-import socket
-from email.message import EmailMessage
+import os
+import urllib.error
+import urllib.request
 
 from fastapi import HTTPException, status
 
-from app.core.config import get_settings
-
 logger = logging.getLogger("cybersentinel.email")
+
 
 # Localized OTP email copy
 _OTP_COPY: dict[str, dict[str, dict[str, str]]] = {
@@ -150,12 +149,13 @@ def send_otp_email(
     purpose: str,
     language: str = "en",
 ) -> None:
-    """Send OTP through Gmail SMTP STARTTLS."""
+    """Send OTP using Google Apps Script over HTTPS."""
 
-    settings = get_settings()
+    apps_script_url = os.getenv("APPS_SCRIPT_URL", "").strip()
+    apps_script_secret = os.getenv("APPS_SCRIPT_SECRET", "").strip()
 
-    if not settings.smtp_username or not settings.smtp_password:
-        logger.error("SMTP credentials are not configured.")
+    if not apps_script_url or not apps_script_secret:
+        logger.error("Google Apps Script email settings are missing.")
 
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -168,84 +168,82 @@ def send_otp_email(
         language,
     )
 
-    msg = EmailMessage()
-    msg["Subject"] = subject
-    msg["From"] = f"CyberSentinel Security <{settings.smtp_username}>"
-    msg["To"] = to_email
+    payload = {
+        "token": apps_script_secret,
+        "to": to_email,
+        "subject": subject,
+        "body": plain_text,
+        "htmlBody": html_body,
+    }
 
-    msg.set_content(plain_text)
-    msg.add_alternative(html_body, subtype="html")
+    request_data = json.dumps(
+        payload,
+        ensure_ascii=False,
+    ).encode("utf-8")
 
-    context = ssl.create_default_context()
+    request = urllib.request.Request(
+        apps_script_url,
+        data=request_data,
+        headers={
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
 
     try:
         logger.info(
-            "Connecting to SMTP server (host=%s, port=%s).",
-            settings.smtp_host,
-            settings.smtp_port,
-        )
-
-        with smtplib.SMTP(
-            settings.smtp_host,
-            settings.smtp_port,
-            timeout=20,
-        ) as server:
-
-            server.ehlo()
-
-            logger.info("Starting SMTP TLS connection.")
-
-            server.starttls(context=context)
-            server.ehlo()
-
-            logger.info("SMTP TLS established. Authenticating.")
-
-            server.login(
-                settings.smtp_username,
-                settings.smtp_password,
-            )
-
-            logger.info("SMTP authentication successful. Sending OTP email.")
-
-            server.send_message(msg)
-
-        logger.info(
-            "OTP email dispatched successfully (purpose=%s).",
+            "Sending OTP through Google Apps Script (purpose=%s).",
             purpose,
         )
 
-    except smtplib.SMTPAuthenticationError:
-        logger.exception("SMTP authentication failed.")
+        with urllib.request.urlopen(
+            request,
+            timeout=30,
+        ) as response:
+            response_text = response.read().decode("utf-8")
 
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Could not authenticate with the email server. Verify SMTP App Password.",
+        result = json.loads(response_text)
+
+        if not isinstance(result, dict) or result.get("success") is not True:
+            logger.error(
+                "Google Apps Script rejected email request."
+            )
+
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Could not send the verification email. Please try again.",
+            )
+
+        logger.info(
+            "OTP email sent successfully (purpose=%s).",
+            purpose,
         )
 
-    except ssl.SSLError:
-        logger.exception("SMTP TLS/SSL connection failed.")
+    except HTTPException:
+        raise
 
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Secure email connection failed. Please try again later.",
-        )
-
-    except socket.gaierror:
-        logger.exception("SMTP DNS resolution failed.")
-
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Email server could not be reached. Please try again later.",
-        )
-
-    except (smtplib.SMTPException, OSError) as exc:
+    except urllib.error.HTTPError as exc:
         logger.exception(
-            "SMTP delivery failed (%s): %s",
-            type(exc).__name__,
-            str(exc),
+            "Google Apps Script HTTP error (status=%s).",
+            exc.code,
         )
 
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Could not send the verification email right now. Please try again shortly.",
+            detail="Email delivery service returned an error.",
+        )
+
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        json.JSONDecodeError,
+    ):
+        logger.exception(
+            "Google Apps Script email delivery failed."
+        )
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not send the verification email right now. Please try again.",
         )
